@@ -242,12 +242,14 @@ try {
             }
         }
 
-        $line = ([pscustomobject]@{
+        # The data row is always the last line: PowerShell 5.1 also outputs a #TYPE line
+        # (-NoTypeInformation would remove it, but PowerShell 7 warns that it is obsolete)
+        $line = [pscustomobject]@{
             UserName     = $u.UserName
             EmailAddress = $u.EmailAddress
             PhoneNumber  = $u.PhoneNumber
             NewPassword  = $newPassword
-        } | ConvertTo-Csv -NoTypeInformation)[1]
+        } | ConvertTo-Csv | Select-Object -Last 1
 
         if ($writer) {
             try {
