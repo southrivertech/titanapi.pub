@@ -109,21 +109,18 @@ if (0 -ne $list.Result.ErrorCode) {
     return
 }
 
-$userList = @($list.Response.UserList)
+# The user list already includes each user's email address and mobile number,
+# so no extra call per user is needed. UserList can be null when there are no
+# users, so skip null entries and entries without a username.
 $users = New-Object System.Collections.Generic.List[object]
-foreach ($user in $userList) {
-    Write-Progress -Activity "Reading user details" -Status $user.UserName -PercentComplete ($users.Count * 100 / [math]::Max($userList.Count, 1))
-    $upr = Get-UsrParam -ServerGuid $serverName -AuthGuid native -UserGuid $user.UserName -byUserName -AdminUrl $adminUrl
-    if (0 -ne $upr.Result.ErrorCode) {
-        Write-Warning "Could not read details for user '$($user.UserName)': $($upr.Result.ErrorStr)"
-    }
+foreach ($user in $list.Response.UserList) {
+    if ($null -eq $user -or [string]::IsNullOrWhiteSpace($user.UserName)) { continue }
     $users.Add([pscustomobject]@{
         UserName     = $user.UserName
-        EmailAddress = $upr.Response.General.EmailAddress
-        PhoneNumber  = $upr.Response.General.MobileNumber
+        EmailAddress = $user.EmailAddress
+        PhoneNumber  = $user.MobileNumber
     })
 }
-Write-Progress -Activity "Reading user details" -Completed
 
 if ($users.Count -eq 0) {
     Write-Host "No native users found on server '$serverName', nothing to do"
@@ -132,7 +129,7 @@ if ($users.Count -eq 0) {
 
 # 3. Tell the admin what is about to happen and show a sample of the first users
 #    (only a sample, so the output stays manageable on servers with thousands of users)
-$sample = $users | Select-Object -First $sampleSize
+$sample = @($users | Select-Object -First $sampleSize)
 Write-Host ""
 Write-Host "This script will reset the password for all $($users.Count) users on the server '$serverName'."
 Write-Host "Here is a sample of the first $($sample.Count) users:"
@@ -148,64 +145,92 @@ if ($answer -cne "YES") {
     return
 }
 
-# Create the output file now, before any password is changed, so passwords are
-# never reset without somewhere to save them
+# Each result is written out as soon as that user's password has been reset
+# (to the output file, flushed line by line, or to the console), so if the
+# script is interrupted the passwords already set are never lost.
+$csvHeader = '"UserName","EmailAddress","PhoneNumber","NewPassword"'
+$writer = $null
+$stream = $null
 if ($OutFile) {
+    # CreateNew refuses to overwrite a file, even one created since the check at the start.
+    # This runs before any password is changed, so passwords are never reset without somewhere to save them.
     try {
-        New-Item -ItemType File -Path $OutFile -ErrorAction Stop | Out-Null
+        $stream = New-Object System.IO.FileStream($OutFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+        $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding($true)))
+        $writer.AutoFlush = $true
+        $writer.WriteLine($csvHeader)
     } catch {
+        if ($writer) { $writer.Dispose() } elseif ($stream) { $stream.Dispose() }
         Write-Host "Cannot create output file '$OutFile': $($_.Exception.Message)"
         Write-Host "No passwords were changed, aborting script"
         return
     }
+} else {
+    Write-Host ""
+    Write-Host $csvHeader
 }
 
 # 4. Reset each user's password to a new random value
-$results = New-Object System.Collections.Generic.List[object]
+$saved = 0
 $failed = New-Object System.Collections.Generic.List[object]
 $done = 0
-foreach ($u in $users) {
-    Write-Progress -Activity "Resetting passwords" -Status $u.UserName -PercentComplete ($done * 100 / $users.Count)
-    $done++
-    $newPassword = New-RandomPassword -Length 16
-    if (-not $DryRun) {
-        $r = Start-UsrAction -ServerGuid $serverName -AuthGuid native -UserGuid $u.UserName -byUserName -Action setpassword -Password $newPassword -AdminUrl $adminUrl
-        if (0 -ne $r.Result.ErrorCode) {
-            $failed.Add([pscustomobject]@{ UserName = $u.UserName; Error = "$($r.Result.ErrorCode) - $($r.Result.ErrorStr)" })
-            continue
+$writeFailed = $false
+try {
+    foreach ($u in $users) {
+        Write-Progress -Activity "Resetting passwords" -Status $u.UserName -PercentComplete ($done * 100 / $users.Count)
+        $done++
+        $newPassword = New-RandomPassword -Length 16
+        if (-not $DryRun) {
+            $r = Start-UsrAction -ServerGuid $serverName -AuthGuid native -UserGuid $u.UserName -byUserName -Action setpassword -Password $newPassword -AdminUrl $adminUrl
+            if (0 -ne $r.Result.ErrorCode) {
+                $failed.Add([pscustomobject]@{ UserName = $u.UserName; Error = "$($r.Result.ErrorCode) - $($r.Result.ErrorStr)" })
+                continue
+            }
         }
-    }
-    $results.Add([pscustomobject]@{
-        UserName     = $u.UserName
-        EmailAddress = $u.EmailAddress
-        PhoneNumber  = $u.PhoneNumber
-        NewPassword  = $newPassword
-    })
-}
-Write-Progress -Activity "Resetting passwords" -Completed
 
-# Output the results in CSV format
+        $line = ([pscustomobject]@{
+            UserName     = $u.UserName
+            EmailAddress = $u.EmailAddress
+            PhoneNumber  = $u.PhoneNumber
+            NewPassword  = $newPassword
+        } | ConvertTo-Csv -NoTypeInformation)[1]
+
+        if ($writer) {
+            try {
+                $writer.WriteLine($line)
+            } catch {
+                # Could not save this password: show it so it is not lost, and stop resetting
+                Write-Warning "Could not write to '$OutFile': $($_.Exception.Message)"
+                Write-Host "The password below WAS changed but could not be saved to the file:"
+                Write-Host $csvHeader
+                Write-Host $line
+                $saved++
+                $writeFailed = $true
+                break
+            }
+        } else {
+            Write-Host $line
+        }
+        $saved++
+    }
+} finally {
+    # Runs even if the script is stopped with Ctrl+C, so everything written so far is kept
+    Write-Progress -Activity "Resetting passwords" -Completed
+    if ($writer) { $writer.Dispose() }
+}
+
 Write-Host ""
+if ($writeFailed) {
+    Write-Host "Stopped after $done of $($users.Count) users because the output file could not be written."
+    Write-Host "The passwords that were changed are in '$OutFile' and above."
+}
 if ($DryRun) {
-    Write-Host "*** DRY RUN: no passwords were changed. These are the $($results.Count) passwords that would have been set: ***"
+    Write-Host "*** DRY RUN: no passwords were changed. $saved passwords were generated but not set. ***"
 } else {
-    Write-Host "Reset $($results.Count) of $($users.Count) passwords."
+    Write-Host "Reset $saved of $($users.Count) passwords."
 }
-
-$savedToFile = $false
-if ($OutFile) {
-    try {
-        $results | Export-Csv -LiteralPath $OutFile -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
-        $savedToFile = $true
-        Write-Host "Results saved to '$OutFile'"
-    } catch {
-        # Never lose the new passwords: fall back to printing them
-        Write-Warning "Could not write '$OutFile': $($_.Exception.Message). Printing the results instead."
-    }
-}
-if (-not $savedToFile) {
-    Write-Host ""
-    $results | ConvertTo-Csv -NoTypeInformation | ForEach-Object { Write-Host $_ }
+if ($OutFile -and -not $writeFailed) {
+    Write-Host "Results saved to '$OutFile'"
 }
 
 if ($failed.Count -gt 0) {
