@@ -20,8 +20,8 @@ After modifying or installing the appsettings.oem.json file you must restart the
 	"RESTEnableSwaggerUI" : false,
 	"RESTEnableAdminApi" : true,
 	"RESTEnableUserApi" : false,
-	"RESTEnableBasicAuth" : false,
-	"RESTEnableDigestAuth" : true
+	"RESTEnableBasicAuth" : true,
+	"RESTEnableDigestAuth" : false
     }
 }
 ```
