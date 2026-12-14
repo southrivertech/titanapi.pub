@@ -150,11 +150,12 @@ if ($answer -cne "YES") {
 # (to the output file, flushed line by line, or to the console), so if the
 # script is interrupted the passwords already set are never lost.
 $csvHeader = '"UserName","EmailAddress","PhoneNumber","NewPassword"'
+# Windows PowerShell 5.1 ("Desktop") only runs on Windows; PowerShell 7 sets $IsWindows
+$onWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
 
 # The output file holds plain text passwords, so make it readable by the current user only.
 # Throws if the permissions cannot be set.
 function Set-OwnerOnlyAccess([string]$Path) {
-    $onWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
     if ($onWindows) {
         # Remove inherited permissions and allow only the current user
         $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -182,8 +183,24 @@ $stream = $null
 if ($OutFile) {
     # CreateNew refuses to overwrite a file, even one created since the check at the start.
     # This runs before any password is changed, so passwords are never reset without somewhere to save them.
+    #
+    # No other process may open the file before it is locked down, because a handle opened
+    # before the permissions change keeps working afterwards:
+    #  - Windows: FileShare.None stops anyone else opening the file while the script has it open.
+    #  - Linux/macOS: FileShare is only advisory, so the file is created owner-only (600) from the
+    #    start where .NET supports it (PowerShell 7.3+); older versions fall back to chmod below.
     try {
-        $stream = New-Object System.IO.FileStream($OutFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+        $fsOptionsType = 'System.IO.FileStreamOptions' -as [type]
+        if (-not $onWindows -and $fsOptionsType -and $fsOptionsType.GetProperty('UnixCreateMode')) {
+            $fsOptions = New-Object System.IO.FileStreamOptions
+            $fsOptions.Mode   = [System.IO.FileMode]::CreateNew
+            $fsOptions.Access = [System.IO.FileAccess]::Write
+            $fsOptions.Share  = [System.IO.FileShare]::None
+            $fsOptions.UnixCreateMode = [System.IO.UnixFileMode]'UserRead, UserWrite'
+            $stream = New-Object System.IO.FileStream($OutFile, $fsOptions)
+        } else {
+            $stream = New-Object System.IO.FileStream($OutFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        }
     } catch {
         Write-Host "Cannot create output file '$OutFile': $($_.Exception.Message)"
         Write-Host "No passwords were changed, aborting script"
