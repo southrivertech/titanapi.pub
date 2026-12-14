@@ -7,14 +7,26 @@ $apiVer = $apiVerInfo.Version
 Write-Host "Titan API Version Information: Name: $apiName, Version: $apiVer"
 
 #
-# This is the server name you wish to customize, enter credentials below, use the servername or "las" for local admin
+# This is the server name you wish to customize, use the servername or "las" for local admin
 #
 $serverName = "las"
 
 #
-# Login  (use your credentials)
+# Login  (prompts for your credentials)
 #
-$login = Invoke-Login -UserName "admin" -PassWord "test" -AdminUrl localhost:31443
+$credential = Get-Credential -Message "Enter Titan administrator credentials"
+if ($null -eq $credential) {
+    Write-Host "Login cancelled"
+    return
+}
+$passWord = $credential.GetNetworkCredential().Password
+$login = Invoke-Login -UserName $credential.UserName -PassWord $passWord -AdminUrl localhost:31443
+$passWord = $null
+if (0 -ne $login.Result.ErrorCode) {
+    Write-Host "Error: " $login.Result.ErrorCode - $login.Result.ErrorStr
+    Write-Host "Login failed, aborting script"
+    return
+}
 $env:SRTAuthToken = $login.Response.SessionInfo.BearerToken
 
 

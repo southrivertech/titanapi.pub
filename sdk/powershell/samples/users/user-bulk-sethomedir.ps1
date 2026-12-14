@@ -2,20 +2,26 @@ $serverName = "dbtest"    # enter your servername here
 $authGuid = "native"
 $authDomainSuffix = "@srtlab.local"    # enter your specific domain suffic if you are not using native authentication
 
-# admin credentials
-$adminUsername = "admin"
-$adminPassword = "test"
-
 # this is the csv file which has the syntax [USER:username],homedir path
-$csvFile = ".\titan-foldermapping.csv"    
+$csvFile = ".\titan-foldermapping.csv"
 
-# Login to Admin REST API
+# Login to Admin REST API (prompts for admin credentials)
+$credential = Get-Credential -Message "Enter Titan administrator credentials"
+if ($null -eq $credential) {
+    Write-Host "Login cancelled"
+    return
+}
+$adminUsername = $credential.UserName
+$adminPassword = $credential.GetNetworkCredential().Password
 $login = Invoke-Login -UserName $adminUsername -PassWord $adminPassword -AdminUrl localhost:31443
+$adminPassword = $null
 if (0 -eq $login.Result.ErrorCode) {
     $env:SRTAuthToken = $login.Response.SessionInfo.BearerToken
     Write-Host "Logged in successfully"
 } else {
     Write-Host "Error: " $login.Result.ErrorCode - $login.Result.ErrorStr
+    Write-Host "Login failed, aborting script"
+    return
 }
 
 ####################################################################################################################################
