@@ -13,6 +13,7 @@
 #   .\user-bulk-reset-password.ps1 -DryRun                do every step but do not change any password
 #
 # -OutFile will not overwrite an existing file, so a previous run's passwords are never lost.
+# The file is made readable by you only before any password is written to it.
 # The CSV contains every user's new password in plain text: keep it safe and delete it when done.
 
 param(
@@ -149,6 +150,33 @@ if ($answer -cne "YES") {
 # (to the output file, flushed line by line, or to the console), so if the
 # script is interrupted the passwords already set are never lost.
 $csvHeader = '"UserName","EmailAddress","PhoneNumber","NewPassword"'
+
+# The output file holds plain text passwords, so make it readable by the current user only.
+# Throws if the permissions cannot be set.
+function Set-OwnerOnlyAccess([string]$Path) {
+    $onWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
+    if ($onWindows) {
+        # Remove inherited permissions and allow only the current user
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = Get-Acl -LiteralPath $Path
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')))
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+
+        # Check it worked: the only access rule must be for the current user
+        $rules = @((Get-Acl -LiteralPath $Path).Access)
+        $mine = @($rules | Where-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -eq $me })
+        if ($rules.Count -ne 1 -or $mine.Count -ne 1) {
+            throw "could not restrict access to the current user only"
+        }
+    } else {
+        # Linux / macOS: owner read/write only
+        chmod 600 -- $Path
+        if ($LASTEXITCODE -ne 0) { throw "chmod 600 failed" }
+    }
+}
+
 $writer = $null
 $stream = $null
 if ($OutFile) {
@@ -156,12 +184,21 @@ if ($OutFile) {
     # This runs before any password is changed, so passwords are never reset without somewhere to save them.
     try {
         $stream = New-Object System.IO.FileStream($OutFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    } catch {
+        Write-Host "Cannot create output file '$OutFile': $($_.Exception.Message)"
+        Write-Host "No passwords were changed, aborting script"
+        return
+    }
+    # Lock the file down while it is still empty, before any password is written to it
+    try {
+        Set-OwnerOnlyAccess $OutFile
         $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding($true)))
         $writer.AutoFlush = $true
         $writer.WriteLine($csvHeader)
     } catch {
-        if ($writer) { $writer.Dispose() } elseif ($stream) { $stream.Dispose() }
-        Write-Host "Cannot create output file '$OutFile': $($_.Exception.Message)"
+        if ($writer) { $writer.Dispose() } else { $stream.Dispose() }
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        Write-Host "Cannot make output file '$OutFile' private to you: $($_.Exception.Message)"
         Write-Host "No passwords were changed, aborting script"
         return
     }
