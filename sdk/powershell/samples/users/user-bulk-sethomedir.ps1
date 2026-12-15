@@ -6,7 +6,13 @@ $authDomainSuffix = "@srtlab.local"    # enter your specific domain suffic if yo
 $csvFile = ".\titan-foldermapping.csv"
 
 # Login to Admin REST API (prompts for admin credentials)
-$credential = Get-Credential -Message "Enter Titan administrator credentials"
+# Prompt in the console. Get-Credential opens a separate dialog in Windows PowerShell 5.1, and from a plain
+# PowerShell window that dialog can open behind other windows where it cannot be reached.
+$adminUser = Read-Host "Titan administrator username"
+$credential = $null
+if (-not [string]::IsNullOrWhiteSpace($adminUser)) {
+    $credential = New-Object System.Management.Automation.PSCredential($adminUser.Trim(), (Read-Host "Password" -AsSecureString))
+}
 if ($null -eq $credential) {
     Write-Host "Login cancelled"
     return
